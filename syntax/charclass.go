@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -776,8 +777,13 @@ func (c *CharSet) addCaseEquivalences(options RegexOptions) {
 		r := c.ranges[i]
 		// For a single range that's in the set, adds any additional ranges
 		// necessary to ensure that lowercase equivalents are also included.
-		for i := r.First; i <= r.Last; i++ {
-			equiv := tryFindCaseEquivalences(i, options)
+		// Visit only the runes that take part in case folding, not every rune
+		// of the range: tryFindCaseEquivalences finds nothing for any other,
+		// and a negated class or '.' spans 1.1M runes.
+		fr := foldableRunes()
+		j := sort.Search(len(fr), func(k int) bool { return fr[k] >= r.First })
+		for ; j < len(fr) && fr[j] <= r.Last; j++ {
+			equiv := tryFindCaseEquivalences(fr[j], options)
 			for _, eq := range equiv {
 				c.ranges = append(c.ranges, SingleRange{First: eq, Last: eq})
 			}
@@ -1629,4 +1635,20 @@ func (set *CharSet) Analyze() CharClassAnalysisResults {
 		LowerBoundInclusiveIfOnlyRanges: firstValueInclusive,
 		UpperBoundExclusiveIfOnlyRanges: lastValueExclusive,
 	}
+}
+
+var foldableOnce sync.Once
+var foldable []rune
+
+// foldableRunes lists, in order, every rune whose simple case-fold orbit is
+// not just itself.
+func foldableRunes() []rune {
+	foldableOnce.Do(func() {
+		for r := rune(0); r <= unicode.MaxRune; r++ {
+			if unicode.SimpleFold(r) != r {
+				foldable = append(foldable, r)
+			}
+		}
+	})
+	return foldable
 }
